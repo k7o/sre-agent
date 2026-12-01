@@ -259,6 +259,22 @@ so `deny-prod-deletes` only bites resources whose name contains `prod` or `prd`.
 resources are not named that way, widen the prompt text. This is the only layer that holds
 when something runs autonomously.
 
+**f. Trim the shipped skill to the connectors you actually enabled** —
+`sre-infra/config/skills/investigate-azure-alerts.md` opens with:
+
+```
+2. Query Application Insights for exceptions and failed requests in the same time window
+3. Check Log Analytics for correlated error logs
+```
+
+and `investigate-azure-alerts.yaml` lists `QueryAppInsightsUsingAppId` under `spec.tools`. With
+`appInsightsId` blank there is no App Insights connector, so step 2 is a dead end on **every**
+investigation and you pay for it each time. Delete the step and the tool entry; keep the metrics
+and Log Analytics steps. Do the same for anything else the skill names that you did not wire up.
+
+This is the only skill edit that belongs before week 3. It removes a known-impossible step rather
+than guessing at a procedure.
+
 ### 3.5 Deploy
 
 ```bash
@@ -424,19 +440,72 @@ step you can, and the agent's diagnosis is the part that is hard to replace.
 Leave everything in Review. `daily-health-check` (`0 8 * * *`, `mode: Review`) gives you one
 thread a day with no configuration.
 
-The window is only worth running if you measure four things. Impressions do not survive
-contact with week 3.
+**This window is classification, not authoring.** You write one file that is not a skill — the
+log below. Skill and knowledge text is week 3's work, driven by what the log accumulates. A skill
+you rewrite after one occurrence is a guess about a problem you have seen once, and the shipped
+text is a reasonable default already.
 
-| # | Question | Where to read it | What to change |
+The only skill edit that belongs here is the day-0 trim in
+[section 3.4](#34-the-edits-to-make-before-deploying) step f, which removes a step you know cannot
+run.
+
+### Classify every thread into one of six gaps
+
+| Gap | What it looks like | Fix | Where | When |
+|---|---|---|---|---|
+| **Evidence missing** | it looked in the wrong place, or the logs are not being collected | Diagnostic settings / VM Insights / DCR on the resource | Azure, not the agent | Immediately — this blocks every future investigation |
+| **Context missing** | it did not know that this alert is routine during a deploy | Knowledge file | `data/knowledge/` | Week 3 |
+| **Procedure wrong** | it runs the same useless step every time | Skill | `config/skills/` | Week 3, and only after 2 occurrences |
+| **Routing wrong** | right diagnosis, wrong subagent or wrong severity | Response plan filter or `--instructions` | `automations/incident-filters/` | Immediately — it misfires every time |
+| **Permission blocked** | proposes an action it cannot execute | Scope-level Contributor, or stop proposing | RBAC / instructions | Immediately — it is a loop, see [§4](#when-a-proposal-can-never-be-executed) |
+| **Noise** | nothing was actually wrong | Your alert rule | Azure Monitor | Immediately, and never by teaching the agent to ignore it |
+
+Four of the six are config or platform corrections with immediate payoff. Only *procedure wrong*
+waits for week 3.
+
+### Keep four measurements on the table
+
+| # | Question | Where to read it | What it changes |
 |---|---|---|---|
-| 1 | Does its root cause match yours? | thread diagnosis vs your own read | skill text, knowledge files, or a missing log source |
-| 2 | Incidents per day, and how many were noise? | Operations hub incident list | **your alert rules**, or `title-not-contains` on the plan. Never "teach the agent to ignore it" |
+| 1 | Does its root cause match yours? | thread diagnosis vs your own read | the classification above |
+| 2 | Incidents per day, and how many were noise? | Operations hub incident list | **your alert rules**, or `title-not-contains` on the plan |
 | 3 | One root cause, one thread — or seven? | thread count per alert storm | `mergeEnabled` + `mergeWindowHours` on the plan |
-| 4 | Does it keep proposing something RBAC blocks? | repeated permission failures in threads | grant `High` on that one scope, or stop the proposal |
+| 4 | Does it keep proposing something RBAC blocks? | repeated permission failures in threads | scope-level Contributor, or stop the proposal |
 
 Also count **scope misses**: incidents whose resource lives outside `targetRGs`. They arrive
 normally, then the investigation comes back thin or empty because it cannot read the resource.
-Fix the RG list, not the skill. Symptom for [section 10](#10-troubleshooting) if you ignore it.
+Fix the RG list, not the skill. Symptom list in [section 10](#10-troubleshooting).
+
+### The log is the deliverable
+
+One file, one row per non-trivial incident. Fifteen rows across two weeks is a good haul and
+enough to author three real skills.
+
+| Alert + resource | Agent's root cause | Your root cause | Where it diverged | Gap type |
+|---|---|---|---|---|
+| `disk-percent high` / `vm-db-01` | log volume spike | runaway log rotation | step 4, metrics only | procedure wrong |
+| `AppServiceHealthCheckFailed` / `app-checkout` | cold start | cert expiry ignored | step 1, no evidence | evidence missing |
+
+Skip trivial incidents. The "where it diverged" column is what makes week 3 cheap: it points at
+evidence versus context versus procedure, which is the difference between a platform ticket and a
+runbook entry.
+
+### Weekly ritual, about 30 minutes
+
+1. Read every Sev0–2 thread and a random five of the rest.
+2. Classify each one. Act only on the *immediately* rows that week.
+3. Let the *week 3* rows pile up untouched. Do not start editing skills.
+
+### Exit criteria for leaving shadow mode
+
+- every thread in the last week classified, nothing left "unclear"
+- no open permission loops
+- no unclassified scope misses
+- three or more gaps with two occurrences each — that is your week-3 authoring list, in priority
+  order
+
+If you cannot fill three gaps, the window is not finished, or the workspace has no useful
+telemetry and [§6](#6-week-3-fix-the-evidence-not-the-prompt) is where to start instead.
 
 Keep a running file of concrete failures, with the thread linked. That file is the input to
 week 3 and the only artifact that makes the month worthwhile.
@@ -456,6 +525,10 @@ behaviour on one route is the bar, not two good days.
 A recipe is five dimensions: incident platform, connectors, skills, knowledge, response plan
 (per `CONTRIBUTING.md`). The templates ship the first, second and fifth. Skills and knowledge
 are yours, and they are where the remaining quality is.
+
+**Input is the classified log from [§5](#5-weeks-1-2-shadow-mode-scorecard).** Author only the gaps
+that reached two occurrences, in the order they accumulated. Anything you close during weeks 1-2
+should already be fixed — if you are still fixing evidence or routing problems now, you are late.
 
 Write them in this order:
 
