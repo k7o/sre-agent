@@ -14,7 +14,7 @@ Status: draft, day 0 not yet executed. Replace the `<placeholders>` before runni
 2. [Decisions to make before day 0](#2-decisions-to-make-before-day-0)
 3. [Day 0: deploy](#3-day-0-deploy)
 4. [The four knobs that control behaviour](#4-the-four-knobs-that-control-behaviour)
-5. [Weeks 1-2: shadow mode scorecard](#5-weeks-12-shadow-mode-scorecard)
+5. [Weeks 1-2: shadow mode scorecard](#5-weeks-1-2-shadow-mode-scorecard)
 6. [Week 3: fix the evidence, not the prompt](#6-week-3-fix-the-evidence-not-the-prompt)
 7. [Week 4+: promote one route at a time](#7-week-4-promote-one-route-at-a-time)
 8. [Steady state: config as code, budget, churn](#8-steady-state-config-as-code-budget-churn)
@@ -92,7 +92,7 @@ Fill this in first. Every one of these is cheaper now than after two weeks of th
 
 | Decision | Options | Recommended start | Why |
 |---|---|---|---|
-| **Which RGs** | comma-separated list | the infra RGs only, not every RG in the sub | Every listed RG gets role assignments; the agent RG is separate |
+| **Which RGs** | comma-separated list | every RG holding resources you want investigated, plus the Log Analytics workspace's RG if it is elsewhere | The list is investigation reach, not the workspace location. Both effects are per-RG: see [What goes in `targetRGs`](#what-goes-in-targetrgs) |
 | **`accessLevel`** | `Low` / `High` | `Low` | `Low` = Reader + Log Analytics Reader. `High` adds Contributor. Reads are enough for investigation |
 | **`actionMode`** | `Review` / `Automatic` | `Review` | Investigation is identical; only writes are gated |
 | **Incident severities** | any subset of Sev0-4 | Sev0/1 autonomous, Sev2/3 review | Most infra signal is Sev2: Resource Health, Activity Log, backup, cert expiry |
@@ -104,6 +104,48 @@ Fill this in first. Every one of these is cheaper now than after two weeks of th
 
 Ship the RG list and severities as **code** (below), so adding an RG is a commit and a
 `./bin/deploy.sh`, not a portal edit someone forgets.
+
+### What goes in `targetRGs`
+
+`targetRGs` is the list of resource groups whose **resources** the agent may read and act on.
+Both effects are per-RG, from `agent-core.bicep:102`:
+
+| Effect | Detail |
+|---|---|
+| Role assignments | Reader + Log Analytics Reader, plus Contributor when `accessLevel: High` (`role-assignments-target.bicep`) |
+| Scope | `knowledgeGraphConfiguration.managedResources`, the full ARM RG IDs shown as **Connected resources** in the portal |
+
+Everything inside a listed RG is in scope. There is no per-resource scoping: RG, or a whole
+subscription via the CLI, are the only granularities.
+
+So the list is:
+
+- every RG holding resources you want investigated
+- the Log Analytics workspace's RG, **if** the workspace lives outside those RGs (see below)
+- not the agent's own RG, unless you want the agent monitored too. It already holds Monitoring
+  Reader (`agent-core.bicep:183`) but that is a role, not scope
+
+The workspace is a connector, not a scope. `lawId` is only a resource ID
+(`agent-extensions.bicep:65`, `dataSource: lawResourceId`, identity `system`), and listing a
+workspace grants nothing. The only thing in the template that grants Log Analytics Reader is the
+per-RG loop, so pick one:
+
+| Approach | Consequence |
+|---|---|
+| Add the workspace's RG to `targetRGs` | One list, all in Bicep. Every resource in that RG also becomes readable and shows under Connected resources |
+| Grant Log Analytics Reader on the workspace out of band (`az role assignment create --assignee <agent-principal-id> --role "Log Analytics Reader" --scope <workspace-id>`) | `targetRGs` keeps meaning "what I monitor", but the grant lives outside your config, so put it in CI beside the deploy |
+
+Three constraints worth knowing before you write the list:
+
+- **Single subscription.** RG IDs come from `subscriptionResourceId(...)` and each RBAC module
+  scopes to `resourceGroup(subscriptionId, rg)`. A workspace or workload in another subscription
+  needs a manual assignment; another tenant needs Lighthouse.
+- **No subscription scope in the template.** Either list every RG, or use
+  `az sre managed-resource grant` without `--target-rg`.
+- **Alerts are not scoped.** Incidents arrive through the action group and the AzMonitor incident
+  platform, which know nothing about `targetRGs`. An alert for a resource outside the list still
+  opens a thread, and the investigation then cannot read it. Expect to discover a missing RG
+  during the shadow window; that is the normal way to find out.
 
 ---
 
@@ -158,6 +200,10 @@ Leave `appInsightsId`, `appInsightsAppId`, `githubRepo`, `existingUamiId`,
 `existingAgentAppInsightsId` blank. `connectors.json` gates on `{{lawId:bool}}` and
 `{{appInsightsId:bool}}`, so blank App Insights just disables that connector instead of
 failing.
+
+The `targetRGs` list above is the set of RGs you want investigated. If the workspace's RG is not
+one of them, either add it or grant Log Analytics Reader on the workspace separately — the
+connector alone grants nothing. See [What goes in `targetRGs`](#what-goes-in-targetrgs).
 
 ### 3.4 The edits to make before deploying
 
@@ -225,7 +271,7 @@ az login --scope "https://azuresre.dev/.default"
 Without it, `deploy.sh` prints `⚠ skipped (no data-plane token)` for those items and names
 them. In Cloud Shell the core deployment works on built-in auth, the rest does not.
 
-### 3.6 Verify all three halves
+### 3.6 Verify all four halves
 
 ```bash
 # 1. Config landed (connectors, skills, subagents, plans, tasks) — exits non-zero on failure
@@ -236,6 +282,9 @@ az sre managed-resource list -g rg-sre-infra --agent-name sre-infra -o table
 
 # 3. Plans are on, with the modes you intended
 az sre response-plan list -g rg-sre-infra --agent-name sre-infra -o table
+
+# 4. Workspace grant — only needed if the LAW's RG is not in targetRGs
+az role assignment list --scope <workspace-resource-id> -o table
 ```
 
 "Connected" in the portal only means the connector was saved. A Log Analytics connector
@@ -316,6 +365,10 @@ contact with week 3.
 | 2 | Incidents per day, and how many were noise? | Operations hub incident list | **your alert rules**, or `title-not-contains` on the plan. Never "teach the agent to ignore it" |
 | 3 | One root cause, one thread — or seven? | thread count per alert storm | `mergeEnabled` + `mergeWindowHours` on the plan |
 | 4 | Does it keep proposing something RBAC blocks? | repeated permission failures in threads | grant `High` on that one scope, or stop the proposal |
+
+Also count **scope misses**: incidents whose resource lives outside `targetRGs`. They arrive
+normally, then the investigation comes back thin or empty because it cannot read the resource.
+Fix the RG list, not the skill. Symptom for [section 10](#10-troubleshooting) if you ignore it.
 
 Keep a running file of concrete failures, with the thread linked. That file is the input to
 week 3 and the only artifact that makes the month worthwhile.
@@ -502,6 +555,8 @@ no change to your config layout.
 |---|---|---|
 | `⚠ skipped (no data-plane token)` during deploy | no `azuresre.dev` scope | `az login --scope "https://azuresre.dev/.default"`, redeploy |
 | Connector shows Connected, queries fail | connector authenticated but RBAC grant missing; wrong identity (system vs user-assigned) | check `az sre managed-resource list`; connector defaults to the **system-assigned** identity unless `--identity` is passed |
+| Incident arrives, investigation comes back thin, and it cannot read the resource | the resource's RG is not in `targetRGs`. Alerts are not scope-limited; reach is | add the RG, redeploy, confirm with `az sre managed-resource list` |
+| Connector works, but the workspace is in another subscription | template builds every RG ID against one subscription | manual `az role assignment create` on the workspace, or Lighthouse for another tenant |
 | No incidents in the portal | action group not wired, incident platform not applied (data-plane skipped), or severity outside every plan | check the platform entry, then the plan priorities |
 | Incidents arrive, investigation is shallow | no LOG connector or workspace has no infra logs | set `lawId`, verify with a manual KQL query in the portal |
 | Agent keeps proposing a fix it cannot make | `accessLevel: Low` blocks the write | grant Contributor on that scope, or remove the proposal from the skill |
@@ -615,6 +670,7 @@ Copy this into the tracking issue.
 - [ ] Hooks reviewed against actual prod naming convention
 - [ ] `az login --scope "https://azuresre.dev/.default"`
 - [ ] `diff-agent.sh` previewed, `deploy.sh` run
+- [ ] Scope list built: monitored RGs, workspace RG or an out-of-band Log Analytics Reader grant
 - [ ] `verify-agent.sh --expected` passes
 - [ ] `managed-resource list` shows every target RG
 - [ ] `response-plan list` shows intended modes
