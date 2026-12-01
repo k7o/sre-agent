@@ -97,7 +97,7 @@ change anything is `accessLevel`. Keep that in mind for every row below — see
 | Decision | Options | Recommended start | Why |
 |---|---|---|---|
 | **Which RGs** | comma-separated list | every RG holding resources you want investigated, plus the Log Analytics workspace's RG if it is elsewhere | The list is investigation reach, not the workspace location. Both effects are per-RG: see [What goes in `targetRGs`](#what-goes-in-targetrgs) |
-| **`accessLevel`** | `Low` / `High` | `Low` | `Low` = Reader + Log Analytics Reader. `High` adds Contributor. Reads are enough for investigation |
+| **`accessLevel`** | `Low` / `High` | `Low` | `Low` = the deployment grants Reader + Log Analytics Reader. `High` adds Contributor. Reads are enough for investigation. This is a template input, not an enforcement boundary — see [§4](#autonomous-is-not-write-access) |
 | **`actionMode`** | `Review` / `Automatic` | `Review` | Investigation is identical; only writes are gated |
 | **Incident severities** | any subset of Sev0-4 | Sev0/1 `autonomous`, Sev2/3 `review` — the approval gate only; with `accessLevel: Low` neither can mutate | Most infra signal is Sev2 (Resource Health, Activity Log, backup, cert expiry) and deserves a human look before action |
 | **Log Analytics workspace** | existing infra workspace / new / none | existing one that already holds VM + container + diagnostics logs | Without it the agent has alert payload plus ARM reads only |
@@ -358,9 +358,17 @@ settles on is blocked by RBAC, not by a prompt.
 
 Order of hardness, hardest first:
 
-1. `accessLevel: Low` — no Contributor, so no write path exists
+1. `accessLevel: Low` — Contributor is not granted by the deployment, so no write path is created. Read the caveat below.
 2. Hooks — `deny-prod-deletes` and `require-approval-for-restarts` fire even in autonomous mode
 3. `Review` — stops the action earlier but is a prompt-level gate, the softest of the three
+
+`accessLevel` is a **template input, not an enforcement boundary.** It describes what this
+`deploy.sh` run created. If someone adds Contributor on a single resource with
+`az role assignment create --scope <resource>`, the agent can write there while `accessLevel`
+still reads `Low`, and nothing in the config reveals it. The real boundary is the role
+assignments as they exist in Azure (`az role assignment list --scope ...`), and the config only
+tells you what the deployment put there. If you make an out-of-band grant, write it down next to
+the deploy, ideally in the CI job so it is visible to whoever reads the config next.
 
 Also note what `High` grants: Contributor on each target RG, which includes delete on most
 resource types. The hooks match on tool name and resource name, so a resource not named `prod` or
@@ -374,8 +382,40 @@ resource types. The hooks match on tool name and resource name, so a resource no
 | **Omitted `agentMode` on a scheduled task = Review in this toolchain** | `apply-extras.sh` normalizes `agentMode: (.mode // .agentMode // "Review")`, so the template path is safe. The `az sre automation scheduled-task` CLI defaults to autonomous for the same field. Same word, opposite defaults, depending on path. |
 | **The recipe's `daily-health-check.yaml` uses `mode:`, not `agentMode:`** | That is the field the normalizer reads first. Keep `mode:` if you edit it. |
 | **Plan-level autonomy beats agent-level** | `azmon-sev01` is `agentMode: Autonomous` even though `actionMode` is `Review`. That is intentional and is what makes the recipe useful. |
-| **`Review` mode still proposes** | If a proposed fix is always blocked by `Low` RBAC, the loop wastes AAUs. Either grant Contributor on that one scope or stop it proposing. |
+| **`Review` mode still proposes** | A proposal it has no permission to execute is generated, shown, and then fails on approval. Wastes active-flow AAUs on every occurrence of the alert — see [when a proposal can never be executed](#when-a-proposal-can-never-be-executed) |
 | **`accessLevel: Low` grants Log Analytics Reader even when you have no workspace** | Harmless, but it is a real role assignment on every target RG. |
+
+### When a proposal can never be executed
+
+In `Review` the agent still does the full investigation and then emits the action it wants to
+take, as a concrete tool call waiting for approval. Producing that proposal is model work, billed
+as active flow. With no Contributor behind it, the proposal is a dead end:
+
+1. the diagnosis is right, the proposed fix is right
+2. you approve it
+3. the ARM call returns `AuthorizationFailed`
+4. the agent spends more tokens explaining the failure or trying a workaround
+5. tomorrow the same alert fires and step 1 begins again
+
+The example that shows up most often is a disk-full alert on a VM whose fix is a storage change.
+`Low` can neither do it nor clear the alert, so every firing pays for the same investigation and
+the same unexecutable proposal. The real cost is not the AAUs, it is that you stop reading the
+threads.
+
+Two exits, and they are not equivalent:
+
+| Exit | How | Cost |
+|---|---|---|
+| Grant write on that one scope | `az role assignment create --role Contributor --scope <that-one-resource>` | Narrow, but it is now a real write path despite `accessLevel: Low` — document it beside the deploy |
+| Stop it proposing | Edit the skill or subagent instructions: investigate read-only, report findings, escalate, do not propose remediation that needs write access. Or put the same text in the response plan's `--instructions` | No new permissions. The agent still investigates, so you keep the diagnosis |
+
+There is no `propose: false` setting; the instruction text is the mechanism. The shape to copy is
+`labs/zava-aks-postgres/sre-config/skills/general-triage.md`, whose catch-all route says
+"investigate thoroughly and PROPOSE actions for human approval — do not autonomously change
+resources beyond read-only/safe inspection."
+
+Prefer the second exit by default. A proposal you cannot execute is worth less than a runbook
+step you can, and the agent's diagnosis is the part that is hard to replace.
 
 ---
 
