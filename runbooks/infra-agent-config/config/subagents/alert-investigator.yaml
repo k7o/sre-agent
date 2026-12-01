@@ -1,0 +1,16 @@
+metadata:
+  name: alert-investigator
+spec:
+  instructions: subagents/alert-investigator.instructions.md
+  handoffDescription: Investigates Azure Monitor alerts on infrastructure by correlating
+    the activity log, resource health, metrics and workspace logs to identify root cause.
+  handoffs: []
+  tools:
+  - RunAzCliReadCommands
+  - QueryLogAnalyticsByWorkspaceId
+  - SearchMemory
+  agentType: Autonomous
+  temperature: 0.2
+  enableSkills: true
+  allowedSkills:
+  - investigate-azure-alerts

@@ -1,0 +1,46 @@
+{
+  "_description": "Expected configuration for the infra-only variant: azmon-lawappinsights with application skills removed, App Insights tools and connector dropped, and a Sev2/3 route added. Used by verify-agent.sh --expected against a pruned deployment directory.",
+  "_scenario": "infra-only",
+
+  "agent": {
+    "accessLevel": "Low",
+    "actionMode": "Review",
+    "upgradeChannel": "Preview",
+    "defaultModelProvider": "Anthropic",
+    "incidentPlatform": "AzMonitor"
+  },
+
+  "connectors": [
+    { "name": "log-analytics", "type": "LogAnalytics" }
+  ],
+
+  "skills": [
+    "investigate-azure-alerts"
+  ],
+
+  "subagents": [
+    "alert-investigator",
+    "remediation-advisor"
+  ],
+
+  "hooks": [
+    "deny-prod-deletes",
+    "require-approval-for-restarts"
+  ],
+
+  "commonPrompts": [
+    "investigation-guidelines",
+    "safety-rules"
+  ],
+
+  "scheduledTasks": [
+    "daily-health-check"
+  ],
+
+  "responsePlans": [
+    { "name": "azmon-sev01", "handlingAgent": "alert-investigator" },
+    { "name": "azmon-sev2", "handlingAgent": "alert-investigator" }
+  ],
+
+  "repos": []
+}

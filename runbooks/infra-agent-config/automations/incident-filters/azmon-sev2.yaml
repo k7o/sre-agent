@@ -1,0 +1,12 @@
+metadata:
+  name: azmon-sev2
+spec:
+  incidentPlatform: AzMonitor
+  isEnabled: true
+  priorities:
+  - Sev2
+  - Sev3
+  handlingAgent: alert-investigator
+  agentMode: Review
+  deepInvestigationEnabled: false
+  maxAutomatedInvestigationAttempts: 2

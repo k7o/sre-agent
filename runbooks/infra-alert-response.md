@@ -275,6 +275,41 @@ and Log Analytics steps. Do the same for anything else the skill names that you 
 This is the only skill edit that belongs before week 3. It removes a known-impossible step rather
 than guessing at a procedure.
 
+**g. Prune the config folder for infrastructure-only** — the recipe ships application material you
+do not need, and part of it the agent will act on. Verdict per path:
+
+| Path | Verdict | Why |
+|---|---|---|
+| `config/skills/investigate-azure-alerts.*` | keep, edit in f | the core procedure |
+| `config/subagents/alert-investigator.*` | keep, edit | `handlingAgent` for every plan; drop `QueryAppInsightsUsingAppId` from its `tools` |
+| `config/common-prompts/*.yaml` | keep | standing safety and investigation guidance |
+| `config/hooks/*.yaml` | keep | the only guard that survives autonomy |
+| `config/skills/triage-app-errors.*` | **delete** | App-only: exception grouping, stack traces, deployment correlation |
+| `config/repos/github-repo.yaml` | **delete** | `url: "{{githubRepo}}"`; empty URLs are filtered out by `apply-extras.sh`, so it is inert either way |
+| `config/github-domains/github-com.yaml` | **delete** | skipped at deploy when `authType: GitHubApp` has no `clientId` |
+| `config/subagents/remediation-advisor.*` | **delete, or make read-only** | nothing routes to it (`handoffs: []`, both plans use `alert-investigator`), and it holds `RunAzCliWriteCommands` plus `allowedSkills: [triage-app-errors]` — with `accessLevel: Low` that is the blocked-proposal loop from [§4](#when-a-proposal-can-never-be-executed) |
+
+Two references break if you delete a file without editing its holder:
+
+```yaml
+# remediation-advisor.yaml
+allowedSkills:
+- triage-app-errors     # dies with the skill
+
+# alert-investigator.yaml
+allowedSkills:
+- investigate-azure-alerts   # keep in sync with the skills you keep
+```
+
+**`expected-config.json` must change in the same commit.** It lists the App Insights connector and
+`triage-app-errors`, so `verify-agent.sh --expected` otherwise reports FAIL for items you removed
+on purpose, and your §3.6 gate becomes noise you learn to ignore.
+
+Ready-made files for all of this: [`runbooks/infra-agent-config/`](../infra-agent-config/README.md)
+in this fork — the rewritten skill, both subagents, `azmon-sev2.yaml`, the pruned
+`expected-config.json`, and a delete list. Copy it over the generated directory as its README
+describes, or treat its table as the diff to apply by hand.
+
 ### 3.5 Deploy
 
 ```bash
@@ -311,6 +346,11 @@ az role assignment list --scope <workspace-resource-id> -o table
 queries with the agent's identity, and shows `Connected` while every query fails with a
 permission error if the grant is missing. `verify-agent.sh` and a manual test query are the
 real check.
+
+If `verify-agent.sh` fails on an item you deliberately removed — `app-insights`,
+`triage-app-errors` — your `expected-config.json` is still upstream's. Edit it to match the
+pruned config (§3.4 g); the expected file is the definition of "deployed correctly" for this
+deployment, not a copy of what the recipe shipped.
 
 ### 3.7 Smoke test: fire one synthetic alert
 

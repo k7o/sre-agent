@@ -1,0 +1,15 @@
+metadata:
+  name: remediation-advisor
+spec:
+  instructions: subagents/remediation-advisor.instructions.md
+  handoffDescription: 'Recommends the smallest reversible remediation for an investigated
+    infrastructure incident, and states what would verify it.'
+  handoffs: []
+  tools:
+  - RunAzCliReadCommands
+  - QueryLogAnalyticsByWorkspaceId
+  - SearchMemory
+  agentType: Autonomous
+  temperature: 0.2
+  enableSkills: true
+  allowedSkills: []
