@@ -90,12 +90,16 @@ two look similar. See [section 4](#4-the-four-knobs-that-control-behaviour).
 
 Fill this in first. Every one of these is cheaper now than after two weeks of threads.
 
+**`autonomous` means "don't stop to ask me", not "allowed to change things".** The permission to
+change anything is `accessLevel`. Keep that in mind for every row below — see
+[autonomous is not write access](#autonomous-is-not-write-access).
+
 | Decision | Options | Recommended start | Why |
 |---|---|---|---|
 | **Which RGs** | comma-separated list | every RG holding resources you want investigated, plus the Log Analytics workspace's RG if it is elsewhere | The list is investigation reach, not the workspace location. Both effects are per-RG: see [What goes in `targetRGs`](#what-goes-in-targetrgs) |
 | **`accessLevel`** | `Low` / `High` | `Low` | `Low` = Reader + Log Analytics Reader. `High` adds Contributor. Reads are enough for investigation |
 | **`actionMode`** | `Review` / `Automatic` | `Review` | Investigation is identical; only writes are gated |
-| **Incident severities** | any subset of Sev0-4 | Sev0/1 autonomous, Sev2/3 review | Most infra signal is Sev2: Resource Health, Activity Log, backup, cert expiry |
+| **Incident severities** | any subset of Sev0-4 | Sev0/1 `autonomous`, Sev2/3 `review` — the approval gate only; with `accessLevel: Low` neither can mutate | Most infra signal is Sev2 (Resource Health, Activity Log, backup, cert expiry) and deserves a human look before action |
 | **Log Analytics workspace** | existing infra workspace / new / none | existing one that already holds VM + container + diagnostics logs | Without it the agent has alert payload plus ARM reads only |
 | **Budget cap** | AAU per month | ~2000, raise later | Always-on is 4 AAU/agent-hour *plus* active flow. A loop is a billing event |
 | **`upgradeChannel`** | `Preview` / stable | decide explicitly | Recipe default is `Preview` |
@@ -337,6 +341,30 @@ Review versus autonomous, at the level that matters:
 | Thread output | diagnosis, ranked hypotheses, proposed fix, verification step | diagnosis, what it did, result |
 
 Investigation quality does not change. Only the write is gated.
+
+### Autonomous is not write access
+
+The mode decides whether the agent asks. `accessLevel` decides whether the write is possible at
+all. Both have to say yes before a resource changes:
+
+| | `Review` | `Autonomous` |
+|---|---|---|
+| **`Low`** | Investigates, proposes. Read-only either way | Investigates, tries to act, the ARM call fails on permissions. Safe, wasteful |
+| **`High`** | Investigates, proposes, waits for approval per action | Investigates, then mutates. Only the hooks stop it |
+
+This is why the recipe can set `azmon-sev01` to `Autonomous` while shipping
+`"accessLevel": "Low"`. Sev0/1 incidents get investigated with no human step; any remediation it
+settles on is blocked by RBAC, not by a prompt.
+
+Order of hardness, hardest first:
+
+1. `accessLevel: Low` — no Contributor, so no write path exists
+2. Hooks — `deny-prod-deletes` and `require-approval-for-restarts` fire even in autonomous mode
+3. `Review` — stops the action earlier but is a prompt-level gate, the softest of the three
+
+Also note what `High` grants: Contributor on each target RG, which includes delete on most
+resource types. The hooks match on tool name and resource name, so a resource not named `prod` or
+`prd` is not covered by `deny-prod-deletes`.
 
 ### Gotchas worth knowing on day 0
 
