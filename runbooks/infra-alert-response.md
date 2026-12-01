@@ -305,7 +305,7 @@ allowedSkills:
 `triage-app-errors`, so `verify-agent.sh --expected` otherwise reports FAIL for items you removed
 on purpose, and your §3.6 gate becomes noise you learn to ignore.
 
-Ready-made files for all of this: [`runbooks/infra-agent-config/`](../infra-agent-config/README.md)
+Ready-made files for all of this: [`runbooks/infra-agent-config/`](infra-agent-config/README.md)
 in this fork — the rewritten skill, both subagents, `azmon-sev2.yaml`, the pruned
 `expected-config.json`, and a delete list. Copy it over the generated directory as its README
 describes, or treat its table as the diff to apply by hand.
