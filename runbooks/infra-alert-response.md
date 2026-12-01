@@ -18,8 +18,9 @@ Status: draft, day 0 not yet executed. Replace the `<placeholders>` before runni
 6. [Week 3: fix the evidence, not the prompt](#6-week-3-fix-the-evidence-not-the-prompt)
 7. [Week 4+: promote one route at a time](#7-week-4-promote-one-route-at-a-time)
 8. [Steady state: config as code, budget, churn](#8-steady-state-config-as-code-budget-churn)
-9. [Troubleshooting](#9-troubleshooting)
-10. [Reference](#10-reference)
+9. [IaC posture: what Bicep owns and what it doesn't](#9-iac-posture-what-bicep-owns-and-what-it-doesnt)
+10. [Troubleshooting](#10-troubleshooting)
+11. [Reference](#11-reference)
 
 ---
 
@@ -425,7 +426,77 @@ Recurring maintenance:
 
 ---
 
-## 9. Troubleshooting
+## 9. IaC posture: what Bicep owns and what it doesn't
+
+`deploy.sh` is not one declarative deployment. It is two mechanisms in sequence: an ARM/Bicep
+deployment, then a data-plane reconciliation script (`apply-extras.sh`). Knowing which piece is
+which decides what you get for free (drift detection, `what-if`) and what you don't.
+
+### Owned by ARM: real drift detection, `what-if`, no script
+
+| Resource / property | Where |
+|---|---|
+| `Microsoft.App/agents@2025-05-01-preview`, incl. `knowledgeGraphConfiguration.managedResources` (the RG scope), `actionConfiguration.accessLevel`/`.mode`, `logConfiguration`, `monthlyAgentUnitLimit`, `upgradeChannel`, `defaultModel`, `vnetConfiguration`, `sandboxConfiguration.egress` | `bicep/agent-core.bicep` |
+| `Microsoft.App/agents/connectors@2025-05-01-preview` — the **only** registered sub-resource type | `bicep/agent-extensions.bicep:150` |
+| Per-RG role assignments (Reader + Log Analytics Reader, + Contributor when `High`), both identities | `bicep/role-assignments-target.bicep` |
+| UAMI, App Insights, Log Analytics, Logic App webhook bridge | `bicep/main.bicep:245` |
+| Incident platform (`incidentManagementConfiguration`) — ARM `PATCH` on the agent, so declarative-able even though `main.bicep` doesn't surface it | `bicep/apply-extras.sh:291` |
+
+### Not owned by ARM: data-plane only
+
+`agent-extensions.bicep` accepts params for `skills`, `subagents`, `tools`, `scheduledTasks`,
+`incidentFilters`, `hooks`, `commonPrompts`, `pluginConfigs` and deploys **none** of them. Two are
+handed straight back out of the module:
+
+```bicep
+output pendingHooks         array = allHooks
+output pendingPluginConfigs array = pluginConfigs
+```
+
+The file's own header says why: only sub-resource types currently registered with the regional
+SRE Agent ARM RP are deployed there. Everything else is a data-plane `PUT` to
+`$AGENT_ENDPOINT/api/v2/extendedAgent/...`, covering response plans, scheduled tasks, skills,
+subagents, tools, hooks, common prompts, plugin configs, tool permissions, GitHub domains, HTTP
+triggers, repos and knowledge.
+
+So the things this runbook spends weeks 3 and 4 tuning — skills, knowledge, response plans,
+hooks — are exactly the objects Bicep cannot see. That is why §8 leans on `export-agent.sh` +
+`diff-agent.sh` rather than `what-if`.
+
+Two traps for anyone reading that script:
+
+- `arm_put_subresource()` is dead code: defined at `apply-extras.sh:94`, zero call sites. The
+  header comment claiming incident filters, scheduled tasks and common prompts go through the
+  management plane is stale. MCP connectors (`:939`) are the only remaining ARM `PUT` there.
+- The Terraform backend has the same split. `terraform/main.tf` models `azapi_resource.sre_agent`
+  and `azapi_resource.connector` and nothing else, and `deploy-tf.sh:175` still shells out to
+  `apply-extras.sh`. Switching backend does not close the gap.
+
+### Three ways to close it
+
+| Approach | How declarative | Tradeoff |
+|---|---|---|
+| `Microsoft.Resources/deploymentScripts` in Bicep | Declarative invocation, imperative payload: a script resource carries your JSON, `forceUpdateTag: sha256(...)` re-runs it only when content changes | Container + storage account in the RG per run, 2-5 min, no drift detection, `cleanupPreference` caveats |
+| Terraform `azapi_data_plane_resource` (azapi >= 2.0, already pinned in `versions.tf`) | Fully: one resource per skill/plan/hook, with plan, apply, drift and destroy | You own preview API shapes; `main.tf` covers two resources today, so this is real work |
+| Script + git as source of truth (current design) | Input is declarative, mechanism is not | No state file; drift is caught by `diff-agent.sh` in CI instead of by a plan |
+
+### Recommendation for this deployment
+
+Keep the split. Bicep owns the resource, connectors and RBAC; `apply-extras.sh` stays the config
+reconciler; `diff-agent.sh` is the gate that makes the input declarative even though the
+mechanism isn't. That is the shape the templates are built for and it costs nothing extra.
+
+Move to `azapi_data_plane_resource` only if you need per-object state — compliance asking "who
+changed this response plan and when", or wanting a pending plan change visible in `terraform plan`
+before merge. For a dozen config objects that change rarely, the script plus a diff gate wins.
+
+Revisit quarterly: "currently registered" implies the ARM surface is growing, and the day
+`skills` or `incidentFilters` get sub-resource types they move into `agent-extensions.bicep` with
+no change to your config layout.
+
+---
+
+## 10. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
@@ -440,7 +511,7 @@ Recurring maintenance:
 
 ---
 
-## 10. Reference
+## 11. Reference
 
 ### Command cheat sheet
 
@@ -491,6 +562,15 @@ Recipe and templates:
 - [examples/ci-cd](https://github.com/microsoft/sre-agent/tree/main/sreagent-templates/examples/ci-cd)
 - [bin/](https://github.com/microsoft/sre-agent/tree/main/sreagent-templates/bin) — deploy, diff, export, verify
 - [supported-regions.json](https://github.com/microsoft/sre-agent/blob/main/sreagent-templates/supported-regions.json)
+
+IaC:
+
+- [bicep/agent-core.bicep](https://github.com/microsoft/sre-agent/blob/main/sreagent-templates/bicep/agent-core.bicep) — the ARM-modeled agent resource
+- [bicep/agent-extensions.bicep](https://github.com/microsoft/sre-agent/blob/main/sreagent-templates/bicep/agent-extensions.bicep) — connectors only, plus the deferred `pendingHooks` outputs
+- [terraform/main.tf](https://github.com/microsoft/sre-agent/blob/main/sreagent-templates/terraform/main.tf) — same surface, azapi
+- [azapi_data_plane_resource](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/data_plane_resource) — the declarative data-plane option in §9
+- [deploymentScripts](https://learn.microsoft.com/azure/azure-resource-manager/templates/deployment-script-template) — the Bicep option in §9
+- [`Microsoft.App/agents` ARM reference](https://learn.microsoft.com/azure/templates/microsoft.app/agents)
 
 CLI:
 
